@@ -9,8 +9,8 @@
 
 #include "keymap.h"
 
-#define KEY_LEVEL_MAX 12
-#define KEY_UTF8_MAX 4
+#define KEY_LEVEL_MAX   12
+#define KEY_UTF8_MAX    4
 
 #define LEVEL_BASE          0
 #define LEVEL_SHIFT         1

@@ -12,8 +12,8 @@
 
 #include "auth.h"
 
-#define PAM_MAX_MESSAGES 16
-#define PASSWD_BUFFER_SIZE 16384
+#define PAM_MAX_MESSAGES    16
+#define PASSWD_BUFFER_SIZE  16384
 
 struct pam_data {
     const char* password;

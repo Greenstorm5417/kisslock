@@ -1,4 +1,5 @@
-#pragma once
+#ifndef CONFIG_H
+#define CONFIG_H
 
 #include <stdint.h>
 
@@ -13,3 +14,5 @@ struct config {
 
 void config_defaults(struct config* config);
 int config_load(struct config* config, const char* path);
+
+#endif /* CONFIG_H */

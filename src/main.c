@@ -26,10 +26,10 @@
 #include "single-pixel-buffer-v1-client-protocol.h"
 #include "viewporter-client-protocol.h"
 
-#define OUTPUT_MAX 16
-#define SEAT_MAX 4
-#define PASSWORD_MAX 256
-#define KEYMAP_MAX (1024 * 1024)
+#define OUTPUT_MAX      16
+#define SEAT_MAX        4
+#define PASSWORD_MAX    256
+#define KEYMAP_MAX      (1024 * 1024)
 #define CLOCK_STORE_MAX 4
 
 enum shade {
@@ -330,9 +330,9 @@ static void release_clock_store(int scale) {
 }
 
 static int clock_scale_for(const struct output* out) {
-    int scale = out->height / (CLOCK_H * 12);
+    int scale = out->height / (CLOCK_HEIGHT * 12);
     int width_limit = out->width > 32 ? (out->width - 32) / clock_cols(config.hours12) : 1;
-    int height_limit = out->height / CLOCK_H;
+    int height_limit = out->height / CLOCK_HEIGHT;
 
     if (scale < 6) {
         scale = 6;
@@ -411,7 +411,7 @@ static struct clock_store* take_clock_store(int scale) {
     }
 
     int width = clock_cols(config.hours12) * scale;
-    int height = CLOCK_H * scale;
+    int height = CLOCK_HEIGHT * scale;
     size_t size = (size_t) width * (size_t) height * sizeof(uint32_t);
     if (size > (size_t) INT32_MAX) {
         warnx("clock buffer");
@@ -506,7 +506,7 @@ static void place_clock(struct output* out) {
     char text[CLOCK_TEXT];
     clock_stamp(text, config.hours12);
     int dest_w = clock_cols(config.hours12) * scale;
-    int dest_h = CLOCK_H * scale;
+    int dest_h = CLOCK_HEIGHT * scale;
     clock_draw(out->clock_pixels, dest_w, scale, text);
 
     int x = (out->width - dest_w) / 2;
