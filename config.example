@@ -1,0 +1,6 @@
+idle 000000
+input 005577
+fail cc3333
+fail_ms 1000
+clock on
+hours 24

@@ -12,6 +12,7 @@ enum {
     KEY_KIND_ESCAPE,
 };
 
+void keys_clear(void);
 bool keys_ctrl(uint32_t depressed, uint32_t latched, uint32_t locked);
 bool keys_is_u(uint32_t code);
 uint8_t keys_kind(uint32_t code);

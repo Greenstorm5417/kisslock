@@ -17,8 +17,8 @@ CPPFLAGS += -DKISSLOCK_VERSION=\"$(VERSION)\"
 
 CFLAGS += -O2 -std=c23 -Wall -Wextra -pedantic \
 		  -Wnested-externs -Wold-style-definition -Wredundant-decls \
-		  -Wshadow -Wstrict-prototypes -Wvla \
-		  -ffunction-sections -fdata-sections
+		  -Wshadow -Wstrict-prototypes -Wundef -Wvla \
+		  -fdata-sections -ffunction-sections -fstack-protector-strong
 
 LDFLAGS += -Wl,--gc-sections
 LDLIBS += $(shell $(PKG_CONFIG) --libs wayland-client pam xkbcommon)

@@ -40,17 +40,17 @@ struct key_table {
     bool ready;
 };
 
-static const xkb_mod_mask_t depressed_bit[LEVEL_BLOCK] = { 0, 1, 0, 1, 2, 3 };
-static const xkb_mod_mask_t locked_bit[LEVEL_BLOCK] = { 0, 0, 1, 1, 0, 0 };
-
-static struct key_table live;
-
 static void build_table(struct key_table* table, struct xkb_state* state);
 static int choose_level(const struct key_table* table, uint32_t depressed, uint32_t latched, uint32_t locked);
 static uint8_t classify_sym(xkb_keysym_t sym);
 static bool create_table(struct key_table* table, xkb_keycode_t min, xkb_keycode_t max, xkb_layout_index_t groups);
 static void destroy_table(struct key_table* table);
 static void store_utf8(struct key_table* table, xkb_layout_index_t group, int level, size_t key, struct xkb_state* state, xkb_keycode_t code);
+
+static const xkb_mod_mask_t depressed_bit[LEVEL_BLOCK] = { 0, 1, 0, 1, 2, 3 };
+static const xkb_mod_mask_t locked_bit[LEVEL_BLOCK] = { 0, 0, 1, 1, 0, 0 };
+
+static struct key_table live;
 
 static inline size_t key_index(const struct key_table* table, xkb_keycode_t code) {
     return (size_t) (code - table->min_keycode);
@@ -220,6 +220,10 @@ static void store_utf8(struct key_table* table, xkb_layout_index_t group, int le
     memcpy(table->text + index * KEY_UTF8_MAX, buf, (size_t) written);
 }
 
+void keys_clear(void) {
+    destroy_table(&live);
+}
+
 bool keys_ctrl(uint32_t depressed, uint32_t latched, uint32_t locked) {
     uint32_t mods = depressed | latched | locked;
     return live.ready && live.control && (mods & live.control);
@@ -231,14 +235,21 @@ bool keys_is_u(uint32_t code) {
     }
 
     size_t key = key_index(&live, code);
-    size_t index = entry_index(&live, 0, LEVEL_BASE, key);
 
-    if (live.len[index] != 1) {
-        return false;
+    for (xkb_layout_index_t group = 0; group < live.groups; group++) {
+        for (int level = 0; level < KEY_LEVEL_MAX; level++) {
+            size_t index = entry_index(&live, group, level, key);
+
+            if (live.len[index] == 1) {
+                char c = live.text[index * KEY_UTF8_MAX];
+                if (c == 'u' || c == 'U') {
+                    return true;
+                }
+            }
+        }
     }
 
-    char ch = live.text[index * KEY_UTF8_MAX];
-    return ch == 'u' || ch == 'U';
+    return false;
 }
 
 uint8_t keys_kind(uint32_t code) {

@@ -12,6 +12,11 @@
 #define COLON_WIDTH 1
 #define SPACE_WIDTH 3
 
+static void draw_bits(uint32_t* pixels, int stride, int x, int scale, const uint8_t bits[CLOCK_HEIGHT]);
+static void fill_block(uint32_t* pixels, int stride, int x, int y, int scale);
+static const uint8_t* find_letter(char c);
+static int measure_text(const char* text);
+
 static const uint8_t digits[10][CLOCK_HEIGHT] = {
     { 0x0e, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0e },
     { 0x04, 0x0c, 0x04, 0x04, 0x04, 0x04, 0x0e },
@@ -28,11 +33,6 @@ static const uint8_t digits[10][CLOCK_HEIGHT] = {
 static const uint8_t letter_a[CLOCK_HEIGHT] = { 0x0e, 0x11, 0x11, 0x1f, 0x11, 0x11, 0x11 };
 static const uint8_t letter_m[CLOCK_HEIGHT] = { 0x11, 0x1b, 0x15, 0x11, 0x11, 0x11, 0x11 };
 static const uint8_t letter_p[CLOCK_HEIGHT] = { 0x1e, 0x11, 0x11, 0x1e, 0x10, 0x10, 0x10 };
-
-static void draw_bits(uint32_t* pixels, int stride, int x, int scale, const uint8_t bits[CLOCK_HEIGHT]);
-static void fill_block(uint32_t* pixels, int stride, int x, int y, int scale);
-static const uint8_t* find_letter(char c);
-static int measure_text(const char* text);
 
 static void draw_bits(uint32_t* pixels, int stride, int x, int scale, const uint8_t bits[CLOCK_HEIGHT]) {
     for (int row = 0; row < CLOCK_HEIGHT; row++) {

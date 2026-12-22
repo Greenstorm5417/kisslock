@@ -32,6 +32,8 @@
 #define KEYMAP_MAX      (1024 * 1024)
 #define CLOCK_STORE_MAX 4
 
+#define SIZEOF_ARRAY(xs) (sizeof((xs)) / sizeof((xs)[0]))
+
 enum shade {
     SHADE_IDLE,
     SHADE_INPUT,
@@ -707,6 +709,8 @@ static void handle_keymap(void* data, struct wl_keyboard* keyboard, uint32_t for
     (void) data;
     (void) keyboard;
 
+    keys_clear();
+
     if (format != WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1) {
         close(fd);
         warnx("unsupported keymap format %u", format);
@@ -928,9 +932,15 @@ static void install_signals(void) {
 
     sigemptyset(&sa.sa_mask);
 
-    int ignored[] = { SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGTSTP, SIGTTIN, SIGTTOU, SIGPIPE };
+    int ignored[] = {
+        SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGTSTP, SIGTTIN, SIGTTOU, SIGPIPE, SIGUSR2, SIGALRM,
+        SIGVTALRM, SIGPROF, SIGIO, SIGPWR, SIGXCPU, SIGXFSZ,
+#ifndef DEBUG
+        SIGUSR1,
+#endif
+    };
 
-    for (size_t i = 0; i < sizeof(ignored) / sizeof(ignored[0]); i++) {
+    for (size_t i = 0; i < SIZEOF_ARRAY(ignored); i++) {
         if (sigaction(ignored[i], &sa, nullptr) < 0) {
             err(EXIT_FAILURE, "sigaction");
         }
@@ -1340,13 +1350,15 @@ int main(int argc, char* argv[]) {
         errx(EXIT_FAILURE, "atexit");
     }
 
-    // A core file would keep the password. Keep going if the kernel refuses.
+    // A core file would keep the password; keep going if the kernel refuses
     if (prctl(PR_SET_DUMPABLE, 0) < 0) {
         warn("prctl");
     }
 
-    // Unprivileged sessions often cannot lock memory.
-    (void) mlock(password, sizeof(password));
+    // Unprivileged sessions often cannot lock memory
+    if (mlock(password, sizeof(password)) < 0) {
+        warn("mlock");
+    }
 
     install_signals();
 

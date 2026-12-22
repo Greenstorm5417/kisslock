@@ -15,13 +15,13 @@
 #define PAM_MAX_MESSAGES    16
 #define PASSWD_BUFFER_SIZE  16384
 
+static int converse(int count, const struct pam_message** messages, struct pam_response** responses, void* data);
+static void free_responses(struct pam_response* reply, int count);
+
 struct pam_data {
     const char* password;
     const char* username;
 };
-
-static int converse(int count, const struct pam_message** messages, struct pam_response** responses, void* data);
-static void free_responses(struct pam_response* reply, int count);
 
 static int converse(int count, const struct pam_message** messages, struct pam_response** responses, void* data) {
     const struct pam_data* ctx = data;
@@ -133,7 +133,7 @@ int authenticate(const char* password) {
     }
 
     status = pam_authenticate(pam, PAM_DISALLOW_NULL_AUTHTOK);
-    if (status != PAM_SUCCESS) {
+    if (status != PAM_SUCCESS && status != PAM_NEW_AUTHTOK_REQD) {
         if (status != PAM_AUTH_ERR && status != PAM_USER_UNKNOWN && status != PAM_MAXTRIES && status != PAM_PERM_DENIED) {
             warnx("pam_authenticate failed: %s", pam_strerror(pam, status));
         }

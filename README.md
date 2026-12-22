@@ -6,7 +6,7 @@ The screen is black when idle, `#005577` while a password is being typed, and `#
 
 A clock is drawn at the top of each output. `clock off` in the config file hides it. `clock on` is the default. `hours 24` prints 00-23. `hours 12` prints AM/PM.
 
-Those colors, the fail timeout, and the clock come from a config file when one is present. `kisslock -c file` reads that file. With no `-c`, it reads `$XDG_CONFIG_HOME/kisslock/config`, or `~/.config/kisslock/config`. A missing file keeps the defaults above. A bad line is skipped. See `example.conf`.
+Those colors, the fail timeout, and the clock come from a config file when one is present. `kisslock -c file` reads that file. With no `-c`, it reads `$XDG_CONFIG_HOME/kisslock/config`, or `~/.config/kisslock/config`. A missing file keeps the defaults above. A bad line is skipped. See `config.example`.
 
 Authentication is PAM, service name `kisslock`.
 

@@ -31,7 +31,7 @@ reads its configuration from
 .IR $XDG_CONFIG_HOME/kisslock/config .
 If
 .B XDG_CONFIG_HOME
-is unset or empty, it uses
+is unset, empty, or relative, it uses
 .IR ~/.config/kisslock/config .
 The configuration file is optional. If it does not exist, built-in defaults are used.
 
@@ -121,17 +121,11 @@ hours 24
 .SH ENVIRONMENT
 .TP
 .B XDG_CONFIG_HOME
-Specifies the base directory for user-specific configuration files. If unset or empty,
+Specifies the base directory for user-specific configuration files. If unset, empty, or relative,
 .B kisslock
 uses
 .IR ~/.config
 instead.
-
-.SH SIGNALS
-
-.TP
-.B SIGUSR1
-Unlocks the screen and exits, bypassing password authentication.
 
 .SH AUTHORS
 Written by Greenstorm5417 and ImaNimrod.
