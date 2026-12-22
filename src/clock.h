@@ -1,6 +1,8 @@
 #ifndef CLOCK_H
 #define CLOCK_H
 
+#include <stdint.h>
+
 #define CLOCK_HEIGHT    7
 #define CLOCK_TEXT      9
 
