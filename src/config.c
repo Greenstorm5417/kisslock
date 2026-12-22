@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 
+#include <ctype.h>
 #include <err.h>
 #include <errno.h>
 #include <limits.h>
@@ -40,8 +41,8 @@ static void apply_line(struct config* config, const char* path, int line, const 
         char* end_ptr;
 
         errno = 0;
-        long ms = strtol(value, &end_ptr, 10);
 
+        long ms = strtol(value, &end_ptr, 10);
         if (end_ptr == value || *end_ptr || errno != 0 || ms < 1 || ms > FAIL_MS_MAX) {
             warnx("%s:%d: bad fail_ms '%s'", path, line, value);
             return;
@@ -87,6 +88,12 @@ static int parse_color(const char* text, uint32_t* out) {
         return -1;
     }
 
+    for (size_t i = 0; i < 6; i++) {
+        if (!isxdigit((unsigned char) text[i])) {
+            return -1;
+        }
+    }
+
     char* end_ptr;
 
     errno = 0;
@@ -106,7 +113,7 @@ static int read_config(struct config* config, const char* path) {
         return -1;
     }
 
-    char* line = NULL;
+    char* line = nullptr;
     size_t capacity = 0;
     ssize_t length;
     int number = 0;
@@ -120,7 +127,7 @@ static int read_config(struct config* config, const char* path) {
 
         char* text = line;
 
-        while (*text == ' ' || *text == '\t') {
+        while (isspace((unsigned char) *text)) {
             text++;
         }
 
@@ -128,11 +135,35 @@ static int read_config(struct config* config, const char* path) {
             continue;
         }
 
-        char key[32];
-        char value[32];
+        char* key = text;
+        while (*text && !isspace((unsigned char) *text)) {
+            text++;
+        }
 
-        if (sscanf(text, "%31s %31s", key, value) != 2) {
+        if (*text == '\0') {
             warnx("%s:%d: expected a key and a value", path, number);
+            continue;
+        }
+
+        *text++ = '\0';
+        while (isspace((unsigned char) *text)) {
+            text++;
+        }
+
+        char* value = text;
+        while (*text && !isspace((unsigned char) *text)) {
+            text++;
+        }
+
+        if (*text != '\0') {
+            *text++ = '\0';
+            while (isspace((unsigned char) *text)) {
+                text++;
+            }
+        }
+
+        if (*value == '\0' || *text != '\0') {
+            warnx("%s:%d: expected exactly a key and a value", path, number);
             continue;
         }
 
@@ -171,7 +202,7 @@ static int user_path(char* path, size_t size) {
 
     int wrote = 0;
 
-    if (xdg && xdg[0] != '\0') {
+    if (xdg && xdg[0] == '/') {
         wrote = snprintf(path, size, "%s/kisslock/config", xdg);
     } else if (home && home[0] != '\0') {
         wrote = snprintf(path, size, "%s/.config/kisslock/config", home);
@@ -208,7 +239,6 @@ int config_load(struct config* config, const char* path) {
     }
 
     char user[PATH_MAX];
-
     if (user_path(user, sizeof(user)) == 0) {
         read_optional(config, user);
     }

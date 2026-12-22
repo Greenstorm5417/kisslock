@@ -94,22 +94,58 @@ struct seat {
     uint32_t group;
 };
 
+static void add_output(struct wl_registry* source, uint32_t name, uint32_t version);
+static void add_seat(struct wl_registry* source, uint32_t name, uint32_t version);
+static void arm_timer(int fd, int delay_ms, int interval_ms);
+static void cleanup(void);
+static int clock_scale_for(const struct output* out);
+static void destroy_output(struct output* out);
+static void destroy_seat(struct seat* seat);
+static void drain_timer(int fd);
+static void drop_clock(struct output* out);
+static void drop_keyboard(struct seat* seat);
+static void end_fail(void);
+static bool ensure_clock(struct output* out);
+static bool ensure_clock_buffer(struct output* out, int scale);
+static int flush_display(void);
+static void force_unlock(void);
 static void handle_configure(void* data, struct ext_session_lock_surface_v1* surface, uint32_t serial, uint32_t width, uint32_t height);
-static void handle_locked(void* data, struct ext_session_lock_v1* lock);
 static void handle_finished(void* data, struct ext_session_lock_v1* lock);
+static void handle_keyboard_enter(void* data, struct wl_keyboard* keyboard, uint32_t serial, struct wl_surface* surface, struct wl_array* keys);
+static void handle_keyboard_key(void* data, struct wl_keyboard* keyboard, uint32_t serial, uint32_t time, uint32_t key, uint32_t state);
+static void handle_keyboard_leave(void* data, struct wl_keyboard* keyboard, uint32_t serial, struct wl_surface* surface);
+static void handle_keymap(void* data, struct wl_keyboard* keyboard, uint32_t format, int32_t fd, uint32_t size);
+static void handle_locked(void* data, struct ext_session_lock_v1* lock);
+static void handle_modifiers(void* data, struct wl_keyboard* keyboard, uint32_t serial, uint32_t depressed, uint32_t latched, uint32_t locked_mods, uint32_t group);
 static void handle_output_geometry(void* data, struct wl_output* wl_output, int32_t x, int32_t y, int32_t physical_width, int32_t physical_height, int32_t subpixel, const char* make, const char* model, int32_t transform);
 static void handle_output_mode(void* data, struct wl_output* wl_output, uint32_t flags, int32_t width, int32_t height, int32_t refresh);
-static void handle_keymap(void* data, struct wl_keyboard* keyboard, uint32_t format, int32_t fd, uint32_t size);
-static void handle_keyboard_enter(void* data, struct wl_keyboard* keyboard, uint32_t serial, struct wl_surface* surface, struct wl_array* keys);
-static void handle_keyboard_leave(void* data, struct wl_keyboard* keyboard, uint32_t serial, struct wl_surface* surface);
-static void handle_keyboard_key(void* data, struct wl_keyboard* keyboard, uint32_t serial, uint32_t time, uint32_t key, uint32_t state);
-static void handle_modifiers(void* data, struct wl_keyboard* keyboard, uint32_t serial, uint32_t depressed, uint32_t latched, uint32_t locked_mods, uint32_t group);
+static void handle_registry(void* data, struct wl_registry* source, uint32_t name, const char* interface, uint32_t version);
+static void handle_registry_remove(void* data, struct wl_registry* source, uint32_t name);
 static void handle_repeat_info(void* data, struct wl_keyboard* keyboard, int32_t rate, int32_t delay);
 static void handle_seat_capabilities(void* data, struct wl_seat* wl_seat, uint32_t capabilities);
 static void handle_seat_name(void* data, struct wl_seat* wl_seat, const char* name);
 static void handle_shm_format(void* data, struct wl_shm* wl_shm, uint32_t format);
-static void handle_registry(void* data, struct wl_registry* source, uint32_t name, const char* interface, uint32_t version);
-static void handle_registry_remove(void* data, struct wl_registry* source, uint32_t name);
+#ifdef DEBUG
+static void handle_sigusr1(int signo);
+#endif
+static void input_key(struct seat* seat, uint32_t key, bool repeat);
+static void install_signals(void);
+static void map_output(struct output* out);
+static void place_clock(struct output* out);
+static void pop_password(void);
+static void present(struct output* out);
+static void present_all(void);
+static void push_password(const char* text);
+static void refresh_clocks(void);
+static void release_clock_store(int scale);
+static bool should_repeat(struct seat* seat, uint32_t key);
+static void show_fail(void);
+static void show_input(void);
+static struct clock_store* take_clock_store(int scale);
+static void take_input(void);
+static void usage(int ret);
+static void version(void);
+static void wipe_password(void);
 
 static struct wl_display* display;
 static struct wl_registry* registry;
@@ -183,9 +219,65 @@ static const struct wl_registry_listener registry_listener = {
     .global_remove = handle_registry_remove,
 };
 
-static void wipe_password(void) {
-    password_len = 0;
-    explicit_bzero(password, sizeof(password));
+static void add_output(struct wl_registry* source, uint32_t name, uint32_t version) {
+    (void) version;
+
+    struct output* out = nullptr;
+
+    for (int i = 0; i < OUTPUT_MAX; i++) {
+        if (!outputs[i].output) {
+            out = &outputs[i];
+            break;
+        }
+    }
+
+    if (!out) {
+        warnx("ignoring output above the limit of %d", OUTPUT_MAX);
+        return;
+    }
+
+    out->output = wl_registry_bind(source, name, &wl_output_interface, 1);
+    if (!out->output) {
+        warnx("wl_registry_bind wl_output");
+        *out = (struct output) {};
+        return;
+    }
+
+    out->name = name;
+
+    wl_output_add_listener(out->output, &output_listener, out);
+    if (session_lock) {
+        map_output(out);
+    }
+}
+
+static void add_seat(struct wl_registry* source, uint32_t name, uint32_t version) {
+    struct seat* seat = nullptr;
+
+    for (int i = 0; i < SEAT_MAX; i++) {
+        if (!seats[i].seat) {
+            seat = &seats[i];
+            break;
+        }
+    }
+
+    if (!seat) {
+        warnx("ignoring seat above the limit of %d", SEAT_MAX);
+        return;
+    }
+
+    uint32_t bound = version < 4 ? version : 4;
+
+    seat->seat = wl_registry_bind(source, name, &wl_seat_interface, bound);
+    if (!seat->seat) {
+        warnx("wl_registry_bind wl_seat");
+        *seat = (struct seat) {};
+        return;
+    }
+
+    seat->name = name;
+    seat->version = bound;
+    wl_seat_add_listener(seat->seat, &seat_listener, seat);
 }
 
 static void arm_timer(int fd, int delay_ms, int interval_ms) {
@@ -201,131 +293,73 @@ static void arm_timer(int fd, int delay_ms, int interval_ms) {
         spec.it_interval.tv_nsec = (interval_ms % 1000) * 1000000L;
     }
 
-    if (timerfd_settime(fd, 0, &spec, NULL) < 0) {
+    if (timerfd_settime(fd, 0, &spec, nullptr) < 0) {
         err(EXIT_FAILURE, "timerfd_settime");
     }
 }
 
-static void drain_timer(int fd) {
-    uint64_t expirations;
+static void cleanup(void) {
+    wipe_password();
 
-    ssize_t nread = read(fd, &expirations, sizeof(expirations));
-    if (nread < 0 && errno != EAGAIN) {
-        err(EXIT_FAILURE, "read");
-    }
-}
-
-static void force_unlock(void) {
-    if (!want_force_unlock) {
-        return;
-    }
-
-    want_force_unlock = 0;
-
-    if (session_lock && session_locked) {
-        ext_session_lock_v1_unlock_and_destroy(session_lock);
-        session_lock = NULL;
-        session_locked = false;
-
-        if (wl_display_roundtrip(display) < 0) {
-            warn("wl_display_roundtrip");
-            exit_status = EXIT_FAILURE;
+    for (int i = 0; i < OUTPUT_MAX; i++) {
+        if (outputs[i].output) {
+            destroy_output(&outputs[i]);
         }
     }
 
-    stop = true;
-}
-
-static void handle_sigusr1(int signo) {
-    (void) signo;
-    want_force_unlock = 1;
-}
-
-static void install_signals(void) {
-    struct sigaction sa = { .sa_handler = SIG_IGN, .sa_flags = 0 };
-
-    sigemptyset(&sa.sa_mask);
-
-    int ignored[] = { SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGTSTP, SIGTTIN, SIGTTOU, SIGPIPE };
-
-    for (size_t i = 0; i < sizeof(ignored) / sizeof(ignored[0]); i++) {
-        if (sigaction(ignored[i], &sa, NULL) < 0) {
-            err(EXIT_FAILURE, "sigaction");
+    for (int i = 0; i < SEAT_MAX; i++) {
+        if (seats[i].seat) {
+            destroy_seat(&seats[i]);
         }
     }
 
-    sa.sa_handler = handle_sigusr1;
-
-    if (sigaction(SIGUSR1, &sa, NULL) < 0) {
-        err(EXIT_FAILURE, "sigaction");
+    if (session_lock && !session_locked) {
+        ext_session_lock_v1_destroy(session_lock);
+        session_lock = nullptr;
     }
-}
-
-static void pop_password(void) {
-    if (password_len == 0) {
-        return;
+    if (lock_manager) {
+        ext_session_lock_manager_v1_destroy(lock_manager);
+        lock_manager = nullptr;
     }
-
-    size_t end = password_len;
-
-    do {
-        password_len--;
-    } while (password_len > 0 && ((unsigned char) password[password_len] & 0xc0) == 0x80);
-
-    explicit_bzero(password + password_len, end - password_len);
-}
-
-static void push_password(const char* text) {
-    size_t length = strlen(text);
-    if (length == 0 || (unsigned char) text[0] < 0x20 || password_len + length >= PASSWORD_MAX) {
-        return;
+    if (viewporter) {
+        wp_viewporter_destroy(viewporter);
+        viewporter = nullptr;
     }
-
-    memcpy(password + password_len, text, length);
-    password_len += length;
-    password[password_len] = '\0';
-}
-
-static void release_clock_store(int scale);
-
-static void drop_clock(struct output* out) {
-    if (out->clock_sub) {
-        wl_subsurface_destroy(out->clock_sub);
-        out->clock_sub = NULL;
+    if (single_pixel) {
+        wp_single_pixel_buffer_manager_v1_destroy(single_pixel);
+        single_pixel = nullptr;
     }
-    if (out->clock_viewport) {
-        wp_viewport_destroy(out->clock_viewport);
-        out->clock_viewport = NULL;
+    if (subcompositor) {
+        wl_subcompositor_destroy(subcompositor);
+        subcompositor = nullptr;
     }
-    if (out->clock_buffer) {
-        wl_buffer_destroy(out->clock_buffer);
-        out->clock_buffer = NULL;
-        release_clock_store(out->clock_scale);
-        out->clock_scale = 0;
-        out->clock_pixels = NULL;
+    if (shm) {
+        wl_shm_destroy(shm);
+        shm = nullptr;
     }
-    if (out->clock_surface) {
-        wl_surface_destroy(out->clock_surface);
-        out->clock_surface = NULL;
+    if (compositor) {
+        wl_compositor_destroy(compositor);
+        compositor = nullptr;
     }
-}
-
-static void release_clock_store(int scale) {
-    for (int i = 0; i < CLOCK_STORE_MAX; i++) {
-        struct clock_store* store = &clock_stores[i];
-        if (store->scale != scale || !store->pool) {
-            continue;
-        }
-
-        if (store->users > 0) {
-            store->users--;
-        }
-        if (store->users == 0) {
-            wl_shm_pool_destroy(store->pool);
-            munmap(store->pixels, store->size);
-            *store = (struct clock_store) {0};
-        }
-        return;
+    if (registry) {
+        wl_registry_destroy(registry);
+        registry = nullptr;
+    }
+    if (display) {
+        wl_display_disconnect(display);
+        display = nullptr;
+    }
+    if (repeat_fd >= 0) {
+        close(repeat_fd);
+        repeat_fd = -1;
+    }
+    if (fail_fd >= 0) {
+        close(fail_fd);
+        fail_fd = -1;
+    }
+    if (clock_fd >= 0) {
+        close(clock_fd);
+        clock_fd = -1;
     }
 }
 
@@ -353,6 +387,97 @@ static int clock_scale_for(const struct output* out) {
         scale = height_limit;
     }
     return scale;
+}
+
+static void destroy_output(struct output* out) {
+    drop_clock(out);
+    if (out->lock_surface) {
+        ext_session_lock_surface_v1_destroy(out->lock_surface);
+    }
+    if (out->viewport) {
+        wp_viewport_destroy(out->viewport);
+    }
+    if (out->buffer) {
+        wl_buffer_destroy(out->buffer);
+    }
+    if (out->surface) {
+        wl_surface_destroy(out->surface);
+    }
+    if (out->output) {
+        wl_output_destroy(out->output);
+    }
+    *out = (struct output) {};
+}
+
+static void destroy_seat(struct seat* seat) {
+    drop_keyboard(seat);
+
+    if (seat->seat) {
+        wl_seat_destroy(seat->seat);
+    }
+    *seat = (struct seat) {};
+}
+
+static void drain_timer(int fd) {
+    uint64_t expirations;
+
+    ssize_t nread = read(fd, &expirations, sizeof(expirations));
+    if (nread < 0 && errno != EAGAIN) {
+        err(EXIT_FAILURE, "read");
+    }
+}
+
+static void drop_clock(struct output* out) {
+    if (out->clock_sub) {
+        wl_subsurface_destroy(out->clock_sub);
+        out->clock_sub = nullptr;
+    }
+
+    if (out->clock_viewport) {
+        wp_viewport_destroy(out->clock_viewport);
+        out->clock_viewport = nullptr;
+    }
+
+    if (out->clock_buffer) {
+        wl_buffer_destroy(out->clock_buffer);
+        out->clock_buffer = nullptr;
+        release_clock_store(out->clock_scale);
+        out->clock_scale = 0;
+        out->clock_pixels = nullptr;
+    }
+
+    if (out->clock_surface) {
+        wl_surface_destroy(out->clock_surface);
+        out->clock_surface = nullptr;
+    }
+}
+
+static void drop_keyboard(struct seat* seat) {
+    if (repeat_seat == seat) {
+        repeat_seat = nullptr;
+        repeat_down = false;
+        if (repeat_fd >= 0) {
+            arm_timer(repeat_fd, 0, 0);
+        }
+    }
+
+    if (seat->keyboard) {
+        if (seat->version >= 3) {
+            wl_keyboard_release(seat->keyboard);
+        } else {
+            wl_keyboard_destroy(seat->keyboard);
+        }
+        seat->keyboard = nullptr;
+    }
+}
+
+static void end_fail(void) {
+    if (shade != SHADE_FAIL) {
+        return;
+    }
+
+    shade = SHADE_IDLE;
+    present_all();
 }
 
 static bool ensure_clock(struct output* out) {
@@ -394,66 +519,6 @@ static bool ensure_clock(struct output* out) {
     return true;
 }
 
-static struct clock_store* take_clock_store(int scale) {
-    struct clock_store* slot = NULL;
-
-    for (int i = 0; i < CLOCK_STORE_MAX; i++) {
-        if (clock_stores[i].pool && clock_stores[i].scale == scale) {
-            return &clock_stores[i];
-        }
-        if (!clock_stores[i].pool && !slot) {
-            slot = &clock_stores[i];
-        }
-    }
-    if (!slot) {
-        warnx("clock scale limit");
-        return NULL;
-    }
-
-    int width = clock_cols(config.hours12) * scale;
-    int height = CLOCK_HEIGHT * scale;
-    size_t size = (size_t) width * (size_t) height * sizeof(uint32_t);
-    if (size > (size_t) INT32_MAX) {
-        warnx("clock buffer");
-        return NULL;
-    }
-
-    int fd = memfd_create("kisslock-clock", MFD_CLOEXEC);
-    if (fd < 0) {
-        warn("memfd_create");
-        return NULL;
-    }
-    if (ftruncate(fd, (off_t) size) < 0) {
-        warn("ftruncate");
-        close(fd);
-        return NULL;
-    }
-
-    uint32_t* pixels = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-    if (pixels == MAP_FAILED) {
-        warn("mmap");
-        close(fd);
-        return NULL;
-    }
-
-    struct wl_shm_pool* pool = wl_shm_create_pool(shm, fd, (int32_t) size);
-    close(fd);
-    if (!pool) {
-        warnx("wl_shm_create_pool");
-        munmap(pixels, size);
-        return NULL;
-    }
-
-    slot->scale = scale;
-    slot->width = width;
-    slot->height = height;
-    slot->size = size;
-    slot->pixels = pixels;
-    slot->pool = pool;
-    slot->users = 0;
-    return slot;
-}
-
 static bool ensure_clock_buffer(struct output* out, int scale) {
     if (out->clock_buffer && out->clock_pixels && out->clock_scale == scale) {
         return true;
@@ -464,10 +529,10 @@ static bool ensure_clock_buffer(struct output* out, int scale) {
 
     if (out->clock_buffer) {
         wl_buffer_destroy(out->clock_buffer);
-        out->clock_buffer = NULL;
+        out->clock_buffer = nullptr;
         release_clock_store(out->clock_scale);
         out->clock_scale = 0;
-        out->clock_pixels = NULL;
+        out->clock_pixels = nullptr;
     }
 
     struct clock_store* store = take_clock_store(scale);
@@ -491,6 +556,430 @@ static bool ensure_clock_buffer(struct output* out, int scale) {
     out->clock_pixels = store->pixels;
     out->clock_scale = scale;
     return true;
+}
+
+static int flush_display(void) {
+    for (;;) {
+        if (wl_display_flush(display) >= 0) {
+            return 0;
+        }
+        if (errno != EAGAIN) {
+            return -1;
+        }
+
+        struct pollfd pfd = { .fd = wl_display_get_fd(display), .events = POLLOUT };
+
+        if (poll(&pfd, 1, -1) < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+
+            return -1;
+        }
+    }
+}
+
+static void force_unlock(void) {
+    if (!want_force_unlock) {
+        return;
+    }
+
+    want_force_unlock = 0;
+
+    if (session_lock && session_locked) {
+        ext_session_lock_v1_unlock_and_destroy(session_lock);
+        session_lock = nullptr;
+        session_locked = false;
+
+        if (wl_display_roundtrip(display) < 0) {
+            warn("wl_display_roundtrip");
+            exit_status = EXIT_FAILURE;
+        }
+    }
+
+    stop = true;
+}
+
+static void handle_configure(void* data, struct ext_session_lock_surface_v1* surface, uint32_t serial, uint32_t width, uint32_t height) {
+    (void) surface;
+
+    struct output* out = data;
+
+    if (width == 0 || height == 0 || width > (uint32_t) INT32_MAX || height > (uint32_t) INT32_MAX) {
+        return;
+    }
+
+    out->serial = serial;
+    out->width = (int32_t) width;
+    out->height = (int32_t) height;
+    out->configured = true;
+    out->ack = true;
+    present(out);
+}
+
+static void handle_finished(void* data, struct ext_session_lock_v1* lock) {
+    (void) data;
+    (void) lock;
+
+    if (!session_lock) {
+        return;
+    }
+
+    if (session_locked) {
+        ext_session_lock_v1_unlock_and_destroy(session_lock);
+    } else {
+        ext_session_lock_v1_destroy(session_lock);
+        warnx("compositor rejected the lock");
+    }
+    session_lock = nullptr;
+    session_locked = false;
+    exit_status = EXIT_FAILURE;
+    stop = true;
+}
+
+static void handle_keyboard_enter(void* data, struct wl_keyboard* keyboard, uint32_t serial, struct wl_surface* surface, struct wl_array* keys) {
+    (void) data;
+    (void) keyboard;
+    (void) serial;
+    (void) surface;
+    (void) keys;
+}
+
+static void handle_keyboard_key(void* data, struct wl_keyboard* keyboard, uint32_t serial, uint32_t time, uint32_t key, uint32_t state) {
+    (void) keyboard;
+    (void) serial;
+    (void) time;
+
+    struct seat* seat = data;
+    bool pressed = state == WL_KEYBOARD_KEY_STATE_PRESSED;
+    if (!pressed) {
+        if (repeat_down && repeat_seat == seat && repeat_key == key) {
+            repeat_seat = nullptr;
+            repeat_down = false;
+            if (repeat_fd >= 0) {
+                arm_timer(repeat_fd, 0, 0);
+            }
+        }
+        return;
+    }
+
+    input_key(seat, key, false);
+
+    if (should_repeat(seat, key)) {
+        repeat_seat = seat;
+        repeat_key = key;
+        repeat_down = true;
+
+        int interval = 1000 / seat->repeat_rate;
+        if (interval < 1) {
+            interval = 1;
+        }
+
+        arm_timer(repeat_fd, seat->repeat_delay, interval);
+        return;
+    }
+
+    repeat_seat = nullptr;
+    repeat_down = false;
+
+    if (repeat_fd >= 0) {
+        arm_timer(repeat_fd, 0, 0);
+    }
+}
+
+static void handle_keyboard_leave(void* data, struct wl_keyboard* keyboard, uint32_t serial, struct wl_surface* surface) {
+    (void) keyboard;
+    (void) serial;
+    (void) surface;
+
+    struct seat* seat = data;
+    if (repeat_seat == seat) {
+        repeat_seat = nullptr;
+        repeat_down = false;
+
+        if (repeat_fd >= 0) {
+            arm_timer(repeat_fd, 0, 0);
+        }
+    }
+}
+
+static void handle_keymap(void* data, struct wl_keyboard* keyboard, uint32_t format, int32_t fd, uint32_t size) {
+    (void) data;
+    (void) keyboard;
+
+    if (format != WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1) {
+        close(fd);
+        warnx("unsupported keymap format %u", format);
+        return;
+    }
+
+    if (size == 0 || size > KEYMAP_MAX) {
+        close(fd);
+        warnx("keymap size %u is unsupported", size);
+        return;
+    }
+
+    char* map = mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (map == MAP_FAILED) {
+        warn("mmap");
+        return;
+    }
+
+    keys_load(map, size);
+    munmap(map, size);
+}
+
+static void handle_locked(void* data, struct ext_session_lock_v1* lock) {
+    (void) data;
+    (void) lock;
+
+    session_locked = true;
+}
+
+static void handle_modifiers(void* data, struct wl_keyboard* keyboard, uint32_t serial, uint32_t depressed, uint32_t latched, uint32_t locked_mods, uint32_t group) {
+    (void) keyboard;
+    (void) serial;
+
+    struct seat* seat = data;
+
+    seat->depressed = depressed;
+    seat->latched = latched;
+    seat->locked_mods = locked_mods;
+    seat->group = group;
+}
+
+static void handle_output_geometry(void* data, struct wl_output* wl_output, int32_t x, int32_t y, int32_t physical_width, int32_t physical_height, int32_t subpixel, const char* make, const char* model, int32_t transform) {
+    (void) data;
+    (void) wl_output;
+    (void) x;
+    (void) y;
+    (void) physical_width;
+    (void) physical_height;
+    (void) subpixel;
+    (void) make;
+    (void) model;
+    (void) transform;
+}
+
+static void handle_output_mode(void* data, struct wl_output* wl_output, uint32_t flags, int32_t width, int32_t height, int32_t refresh) {
+    (void) data;
+    (void) wl_output;
+    (void) flags;
+    (void) width;
+    (void) height;
+    (void) refresh;
+}
+
+static void handle_registry(void* data, struct wl_registry* source, uint32_t name, const char* interface, uint32_t version) {
+    (void) data;
+
+    if (version < 1) {
+        return;
+    }
+
+    if (strcmp(interface, wl_compositor_interface.name) == 0) {
+        if (!compositor) {
+            compositor = wl_registry_bind(source, name, &wl_compositor_interface, 1);
+        }
+    } else if (strcmp(interface, ext_session_lock_manager_v1_interface.name) == 0) {
+        if (!lock_manager) {
+            lock_manager = wl_registry_bind(source, name, &ext_session_lock_manager_v1_interface, 1);
+        }
+    } else if (strcmp(interface, wp_viewporter_interface.name) == 0) {
+        if (!viewporter) {
+            viewporter = wl_registry_bind(source, name, &wp_viewporter_interface, 1);
+        }
+    } else if (strcmp(interface, wp_single_pixel_buffer_manager_v1_interface.name) == 0) {
+        if (!single_pixel) {
+            single_pixel = wl_registry_bind(source, name, &wp_single_pixel_buffer_manager_v1_interface, 1);
+        }
+    } else if (config.clock && strcmp(interface, wl_shm_interface.name) == 0) {
+        if (!shm) {
+            shm = wl_registry_bind(source, name, &wl_shm_interface, 1);
+            if (shm) {
+                wl_shm_add_listener(shm, &shm_listener, nullptr);
+            }
+        }
+    } else if (config.clock && strcmp(interface, wl_subcompositor_interface.name) == 0) {
+        if (!subcompositor) {
+            subcompositor = wl_registry_bind(source, name, &wl_subcompositor_interface, 1);
+        }
+    } else if (strcmp(interface, wl_output_interface.name) == 0) {
+        add_output(source, name, version);
+    } else if (strcmp(interface, wl_seat_interface.name) == 0) {
+        add_seat(source, name, version);
+    }
+}
+
+static void handle_registry_remove(void* data, struct wl_registry* source, uint32_t name) {
+    (void) data;
+    (void) source;
+
+    for (int i = 0; i < OUTPUT_MAX; i++) {
+        if (outputs[i].output && outputs[i].name == name) {
+            destroy_output(&outputs[i]);
+            return;
+        }
+    }
+
+    for (int i = 0; i < SEAT_MAX; i++) {
+        if (seats[i].seat && seats[i].name == name) {
+            destroy_seat(&seats[i]);
+            return;
+        }
+    }
+}
+
+static void handle_repeat_info(void* data, struct wl_keyboard* keyboard, int32_t rate, int32_t delay) {
+    (void) keyboard;
+
+    struct seat* seat = data;
+
+    seat->repeat_rate = rate > 0 ? rate : 0;
+    seat->repeat_delay = delay > 0 ? delay : 0;
+}
+
+static void handle_seat_capabilities(void* data, struct wl_seat* wl_seat, uint32_t capabilities) {
+    (void) wl_seat;
+
+    struct seat* seat = data;
+
+    if (capabilities & WL_SEAT_CAPABILITY_KEYBOARD) {
+        if (!seat->keyboard) {
+            seat->keyboard = wl_seat_get_keyboard(seat->seat);
+            if (seat->keyboard) {
+                wl_keyboard_add_listener(seat->keyboard, &keyboard_listener, seat);
+            }
+        }
+    } else {
+        drop_keyboard(seat);
+    }
+}
+
+static void handle_seat_name(void* data, struct wl_seat* wl_seat, const char* name) {
+    (void) data;
+    (void) wl_seat;
+    (void) name;
+}
+
+static void handle_shm_format(void* data, struct wl_shm* wl_shm, uint32_t format) {
+    (void) data;
+    (void) wl_shm;
+
+    if (format == WL_SHM_FORMAT_ARGB8888) {
+        shm_argb = true;
+    }
+}
+
+#ifdef DEBUG
+static void handle_sigusr1(int signo) {
+    (void) signo;
+    want_force_unlock = 1;
+}
+#endif
+
+static void input_key(struct seat* seat, uint32_t key, bool repeat) {
+    if (!session_locked || !keys_ready()) {
+        return;
+    }
+
+    uint32_t code = key + 8;
+    uint8_t kind = keys_kind(code);
+    bool ctrl = keys_ctrl(seat->depressed, seat->latched, seat->locked_mods);
+
+    if (kind == KEY_KIND_RETURN) {
+        if (!repeat && password_len > 0) {
+            submit = true;
+        }
+        return;
+    }
+
+    if (kind == KEY_KIND_ESCAPE || (ctrl && (keys_is_u(code) || kind == KEY_KIND_BACKSPACE))) {
+        if (!repeat) {
+            wipe_password();
+            show_input();
+        }
+        return;
+    }
+
+    if (kind == KEY_KIND_BACKSPACE) {
+        pop_password();
+        show_input();
+        return;
+    }
+
+    if (ctrl || kind != KEY_KIND_TEXT) {
+        return;
+    }
+
+    char text[8];
+    int written = keys_utf8(code, seat->depressed, seat->latched, seat->locked_mods, seat->group, text, sizeof(text));
+    if (written <= 0) {
+        return;
+    }
+
+    push_password(text);
+    show_input();
+}
+
+static void install_signals(void) {
+    struct sigaction sa = { .sa_handler = SIG_IGN, .sa_flags = 0 };
+
+    sigemptyset(&sa.sa_mask);
+
+    int ignored[] = { SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGTSTP, SIGTTIN, SIGTTOU, SIGPIPE };
+
+    for (size_t i = 0; i < sizeof(ignored) / sizeof(ignored[0]); i++) {
+        if (sigaction(ignored[i], &sa, nullptr) < 0) {
+            err(EXIT_FAILURE, "sigaction");
+        }
+    }
+
+#ifdef DEBUG
+    sa.sa_handler = handle_sigusr1;
+
+    if (sigaction(SIGUSR1, &sa, nullptr) < 0) {
+        err(EXIT_FAILURE, "sigaction");
+    }
+#endif
+}
+
+static void map_output(struct output* out) {
+    if (out->surface || !session_lock || !compositor || !viewporter) {
+        return;
+    }
+
+    out->surface = wl_compositor_create_surface(compositor);
+    if (!out->surface) {
+        warnx("wl_compositor_create_surface");
+        return;
+    }
+
+    out->viewport = wp_viewporter_get_viewport(viewporter, out->surface);
+    if (!out->viewport) {
+        warnx("wp_viewporter_get_viewport");
+        goto fail;
+    }
+
+    out->lock_surface = ext_session_lock_v1_get_lock_surface(session_lock, out->surface, out->output);
+    if (!out->lock_surface) {
+        warnx("ext_session_lock_v1_get_lock_surface");
+        goto fail;
+    }
+
+    ext_session_lock_surface_v1_add_listener(out->lock_surface, &lock_surface_listener, out);
+    return;
+
+fail:
+    if (out->viewport) {
+        wp_viewport_destroy(out->viewport);
+        out->viewport = nullptr;
+    }
+    if (out->surface) {
+        wl_surface_destroy(out->surface);
+        out->surface = nullptr;
+    }
 }
 
 static void place_clock(struct output* out) {
@@ -528,33 +1017,18 @@ static void place_clock(struct output* out) {
     wl_surface_commit(out->clock_surface);
 }
 
-static void refresh_clocks(void) {
-    char text[CLOCK_TEXT];
-    clock_stamp(text, config.hours12);
-
-    for (int i = 0; i < CLOCK_STORE_MAX; i++) {
-        struct clock_store* store = &clock_stores[i];
-        if (!store->pixels || store->users == 0) {
-            continue;
-        }
-
-        clock_draw(store->pixels, store->width, store->scale, text);
+static void pop_password(void) {
+    if (password_len == 0) {
+        return;
     }
 
-    for (int i = 0; i < OUTPUT_MAX; i++) {
-        struct output* out = &outputs[i];
-        if (!out->clock_surface || !out->clock_buffer) {
-            continue;
-        }
+    size_t end = password_len;
 
-        wl_surface_attach(out->clock_surface, out->clock_buffer, 0, 0);
-        wl_surface_damage(out->clock_surface, 0, 0, out->clock_dest_w, out->clock_dest_h);
-        wl_surface_commit(out->clock_surface);
-    }
+    do {
+        password_len--;
+    } while (password_len > 0 && ((unsigned char) password[password_len] & 0xc0) == 0x80);
 
-    if (clock_fd >= 0) {
-        arm_timer(clock_fd, clock_delay_ms(), 0);
-    }
+    explicit_bzero(password + password_len, end - password_len);
 }
 
 static void present(struct output* out) {
@@ -604,85 +1078,63 @@ static void present_all(void) {
     }
 }
 
-static void show_input(void) {
-    if (shade == SHADE_FAIL && fail_fd >= 0) {
-        arm_timer(fail_fd, 0, 0);
-    }
-
-    enum shade next = password_len > 0 ? SHADE_INPUT : SHADE_IDLE;
-    if (next == shade) {
+static void push_password(const char* text) {
+    size_t length = strlen(text);
+    if (length == 0 || (unsigned char) text[0] < 0x20 || password_len + length >= PASSWORD_MAX) {
         return;
     }
 
-    shade = next;
-    present_all();
+    memcpy(password + password_len, text, length);
+    password_len += length;
+    password[password_len] = '\0';
 }
 
-static void show_fail(void) {
-    wipe_password();
-    shade = SHADE_FAIL;
-    present_all();
+static void refresh_clocks(void) {
+    char text[CLOCK_TEXT];
+    clock_stamp(text, config.hours12);
 
-    if (fail_fd >= 0) {
-        arm_timer(fail_fd, config.fail_ms, 0);
+    for (int i = 0; i < CLOCK_STORE_MAX; i++) {
+        struct clock_store* store = &clock_stores[i];
+        if (!store->pixels || store->users == 0) {
+            continue;
+        }
+
+        clock_draw(store->pixels, store->width, store->scale, text);
+    }
+
+    for (int i = 0; i < OUTPUT_MAX; i++) {
+        struct output* out = &outputs[i];
+        if (!out->clock_surface || !out->clock_buffer) {
+            continue;
+        }
+
+        wl_surface_attach(out->clock_surface, out->clock_buffer, 0, 0);
+        wl_surface_damage(out->clock_surface, 0, 0, out->clock_dest_w, out->clock_dest_h);
+        wl_surface_commit(out->clock_surface);
+    }
+
+    if (clock_fd >= 0) {
+        arm_timer(clock_fd, clock_delay_ms(), 0);
     }
 }
 
-static void end_fail(void) {
-    if (shade != SHADE_FAIL) {
+static void release_clock_store(int scale) {
+    for (int i = 0; i < CLOCK_STORE_MAX; i++) {
+        struct clock_store* store = &clock_stores[i];
+        if (store->scale != scale || !store->pool) {
+            continue;
+        }
+
+        if (store->users > 0) {
+            store->users--;
+        }
+        if (store->users == 0) {
+            wl_shm_pool_destroy(store->pool);
+            munmap(store->pixels, store->size);
+            *store = (struct clock_store) {};
+        }
         return;
     }
-
-    shade = SHADE_IDLE;
-    present_all();
-}
-
-static void drop_keyboard(struct seat* seat) {
-    if (repeat_seat == seat) {
-        repeat_seat = NULL;
-        repeat_down = false;
-        if (repeat_fd >= 0) {
-            arm_timer(repeat_fd, 0, 0);
-        }
-    }
-
-    if (seat->keyboard) {
-        if (seat->version >= 3) {
-            wl_keyboard_release(seat->keyboard);
-        } else {
-            wl_keyboard_destroy(seat->keyboard);
-        }
-        seat->keyboard = NULL;
-    }
-}
-
-static void destroy_output(struct output* out) {
-    drop_clock(out);
-    if (out->lock_surface) {
-        ext_session_lock_surface_v1_destroy(out->lock_surface);
-    }
-    if (out->viewport) {
-        wp_viewport_destroy(out->viewport);
-    }
-    if (out->buffer) {
-        wl_buffer_destroy(out->buffer);
-    }
-    if (out->surface) {
-        wl_surface_destroy(out->surface);
-    }
-    if (out->output) {
-        wl_output_destroy(out->output);
-    }
-    *out = (struct output) {0};
-}
-
-static void destroy_seat(struct seat* seat) {
-    drop_keyboard(seat);
-
-    if (seat->seat) {
-        wl_seat_destroy(seat->seat);
-    }
-    *seat = (struct seat) {0};
 }
 
 static bool should_repeat(struct seat* seat, uint32_t key) {
@@ -705,445 +1157,94 @@ static bool should_repeat(struct seat* seat, uint32_t key) {
     return written > 0 && (unsigned char) text[0] >= 0x20;
 }
 
-static void input_key(struct seat* seat, uint32_t key, bool repeat) {
-    if (!session_locked || !keys_ready()) {
+static void show_fail(void) {
+    wipe_password();
+    shade = SHADE_FAIL;
+    present_all();
+
+    if (fail_fd >= 0) {
+        arm_timer(fail_fd, config.fail_ms, 0);
+    }
+}
+
+static void show_input(void) {
+    if (shade == SHADE_FAIL && fail_fd >= 0) {
+        arm_timer(fail_fd, 0, 0);
+    }
+
+    enum shade next = password_len > 0 ? SHADE_INPUT : SHADE_IDLE;
+    if (next == shade) {
         return;
     }
 
-    uint32_t code = key + 8;
-    uint8_t kind = keys_kind(code);
-    bool ctrl = keys_ctrl(seat->depressed, seat->latched, seat->locked_mods);
+    shade = next;
+    present_all();
+}
 
-    if (kind == KEY_KIND_RETURN) {
-        if (!repeat && password_len > 0) {
-            submit = true;
+static struct clock_store* take_clock_store(int scale) {
+    struct clock_store* slot = nullptr;
+    for (int i = 0; i < CLOCK_STORE_MAX; i++) {
+        if (clock_stores[i].pool && clock_stores[i].scale == scale) {
+            return &clock_stores[i];
         }
-        return;
-    }
-
-    if (kind == KEY_KIND_ESCAPE || (ctrl && (keys_is_u(code) || kind == KEY_KIND_BACKSPACE))) {
-        if (!repeat) {
-            wipe_password();
-            show_input();
+        if (!clock_stores[i].pool && !slot) {
+            slot = &clock_stores[i];
         }
-        return;
     }
 
-    if (kind == KEY_KIND_BACKSPACE) {
-        pop_password();
-        show_input();
-        return;
+    if (!slot) {
+        warnx("clock scale limit");
+        return nullptr;
     }
 
-    if (ctrl || kind != KEY_KIND_TEXT) {
-        return;
+    int width = clock_cols(config.hours12) * scale;
+    int height = CLOCK_HEIGHT * scale;
+    size_t size = (size_t) width * (size_t) height * sizeof(uint32_t);
+    if (size > (size_t) INT32_MAX) {
+        warnx("clock buffer");
+        return nullptr;
     }
 
-    char text[8];
-    int written = keys_utf8(code, seat->depressed, seat->latched, seat->locked_mods, seat->group, text, sizeof(text));
-    if (written <= 0) {
-        return;
+    int fd = memfd_create("kisslock-clock", MFD_CLOEXEC);
+    if (fd < 0) {
+        warn("memfd_create");
+        return nullptr;
     }
-
-    push_password(text);
-    show_input();
-}
-
-static void handle_configure(void* data, struct ext_session_lock_surface_v1* surface, uint32_t serial, uint32_t width, uint32_t height) {
-    (void) surface;
-
-    struct output* out = data;
-
-    if (width == 0 || height == 0 || width > (uint32_t) INT32_MAX || height > (uint32_t) INT32_MAX) {
-        return;
-    }
-
-    out->serial = serial;
-    out->width = (int32_t) width;
-    out->height = (int32_t) height;
-    out->configured = true;
-    out->ack = true;
-    present(out);
-}
-
-static void handle_locked(void* data, struct ext_session_lock_v1* lock) {
-    (void) data;
-    (void) lock;
-
-    session_locked = true;
-}
-
-static void handle_finished(void* data, struct ext_session_lock_v1* lock) {
-    (void) data;
-    (void) lock;
-
-    if (!session_lock) {
-        return;
-    }
-
-    if (session_locked) {
-        ext_session_lock_v1_unlock_and_destroy(session_lock);
-    } else {
-        ext_session_lock_v1_destroy(session_lock);
-        warnx("compositor rejected the lock");
-    }
-    session_lock = NULL;
-    session_locked = false;
-    exit_status = EXIT_FAILURE;
-    stop = true;
-}
-
-static void handle_output_geometry(void* data, struct wl_output* wl_output, int32_t x, int32_t y, int32_t physical_width, int32_t physical_height, int32_t subpixel, const char* make, const char* model, int32_t transform) {
-    (void) data;
-    (void) wl_output;
-    (void) x;
-    (void) y;
-    (void) physical_width;
-    (void) physical_height;
-    (void) subpixel;
-    (void) make;
-    (void) model;
-    (void) transform;
-}
-
-static void handle_output_mode(void* data, struct wl_output* wl_output, uint32_t flags, int32_t width, int32_t height, int32_t refresh) {
-    (void) data;
-    (void) wl_output;
-    (void) flags;
-    (void) width;
-    (void) height;
-    (void) refresh;
-}
-
-static void handle_keymap(void* data, struct wl_keyboard* keyboard, uint32_t format, int32_t fd, uint32_t size) {
-    (void) data;
-    (void) keyboard;
-
-    if (format != WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1) {
+    if (ftruncate(fd, (off_t) size) < 0) {
+        warn("ftruncate");
         close(fd);
-        warnx("unsupported keymap format %u", format);
-        return;
+        return nullptr;
     }
 
-    if (size == 0 || size > KEYMAP_MAX) {
-        close(fd);
-        warnx("keymap size %u is unsupported", size);
-        return;
-    }
-
-    char* map = mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, 0);
-    close(fd);
-    if (map == MAP_FAILED) {
+    uint32_t* pixels = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (pixels == MAP_FAILED) {
         warn("mmap");
-        return;
+        close(fd);
+        return nullptr;
     }
 
-    keys_load(map, size);
-    munmap(map, size);
-}
-
-static void handle_keyboard_enter(void* data, struct wl_keyboard* keyboard, uint32_t serial, struct wl_surface* surface, struct wl_array* keys) {
-    (void) data;
-    (void) keyboard;
-    (void) serial;
-    (void) surface;
-    (void) keys;
-}
-
-static void handle_keyboard_leave(void* data, struct wl_keyboard* keyboard, uint32_t serial, struct wl_surface* surface) {
-    (void) keyboard;
-    (void) serial;
-    (void) surface;
-
-    struct seat* seat = data;
-    if (repeat_seat == seat) {
-        repeat_seat = NULL;
-        repeat_down = false;
-
-        if (repeat_fd >= 0) {
-            arm_timer(repeat_fd, 0, 0);
-        }
-    }
-}
-
-static void handle_keyboard_key(void* data, struct wl_keyboard* keyboard, uint32_t serial, uint32_t time, uint32_t key, uint32_t state) {
-    (void) keyboard;
-    (void) serial;
-    (void) time;
-
-    struct seat* seat = data;
-    bool pressed = state == WL_KEYBOARD_KEY_STATE_PRESSED;
-    if (!pressed) {
-        if (repeat_down && repeat_seat == seat && repeat_key == key) {
-            repeat_seat = NULL;
-            repeat_down = false;
-            if (repeat_fd >= 0) {
-                arm_timer(repeat_fd, 0, 0);
-            }
-        }
-        return;
+    struct wl_shm_pool* pool = wl_shm_create_pool(shm, fd, (int32_t) size);
+    close(fd);
+    if (!pool) {
+        warnx("wl_shm_create_pool");
+        munmap(pixels, size);
+        return nullptr;
     }
 
-    input_key(seat, key, false);
-
-    if (should_repeat(seat, key)) {
-        repeat_seat = seat;
-        repeat_key = key;
-        repeat_down = true;
-
-        int interval = 1000 / seat->repeat_rate;
-        if (interval < 1) {
-            interval = 1;
-        }
-
-        arm_timer(repeat_fd, seat->repeat_delay, interval);
-        return;
-    }
-
-    repeat_seat = NULL;
-    repeat_down = false;
-
-    if (repeat_fd >= 0) {
-        arm_timer(repeat_fd, 0, 0);
-    }
-}
-
-static void handle_modifiers(void* data, struct wl_keyboard* keyboard, uint32_t serial, uint32_t depressed, uint32_t latched, uint32_t locked_mods, uint32_t group) {
-    (void) keyboard;
-    (void) serial;
-
-    struct seat* seat = data;
-
-    seat->depressed = depressed;
-    seat->latched = latched;
-    seat->locked_mods = locked_mods;
-    seat->group = group;
-}
-
-static void handle_repeat_info(void* data, struct wl_keyboard* keyboard, int32_t rate, int32_t delay) {
-    (void) keyboard;
-
-    struct seat* seat = data;
-
-    seat->repeat_rate = rate > 0 ? rate : 0;
-    seat->repeat_delay = delay > 0 ? delay : 0;
-}
-
-static void handle_seat_capabilities(void* data, struct wl_seat* wl_seat, uint32_t capabilities) {
-    (void) wl_seat;
-
-    struct seat* seat = data;
-
-    if (capabilities & WL_SEAT_CAPABILITY_KEYBOARD) {
-        if (!seat->keyboard) {
-            seat->keyboard = wl_seat_get_keyboard(seat->seat);
-            if (seat->keyboard) {
-                wl_keyboard_add_listener(seat->keyboard, &keyboard_listener, seat);
-            }
-        }
-    } else {
-        drop_keyboard(seat);
-    }
-}
-
-static void handle_seat_name(void* data, struct wl_seat* wl_seat, const char* name) {
-    (void) data;
-    (void) wl_seat;
-    (void) name;
-}
-
-static void map_output(struct output* out) {
-    if (out->surface || !session_lock || !compositor || !viewporter) {
-        return;
-    }
-
-    out->surface = wl_compositor_create_surface(compositor);
-    if (!out->surface) {
-        warnx("wl_compositor_create_surface");
-        return;
-    }
-
-    out->viewport = wp_viewporter_get_viewport(viewporter, out->surface);
-    if (!out->viewport) {
-        warnx("wp_viewporter_get_viewport");
-        goto fail;
-    }
-
-    out->lock_surface = ext_session_lock_v1_get_lock_surface(session_lock, out->surface, out->output);
-    if (!out->lock_surface) {
-        warnx("ext_session_lock_v1_get_lock_surface");
-        goto fail;
-    }
-
-    ext_session_lock_surface_v1_add_listener(out->lock_surface, &lock_surface_listener, out);
-    return;
-
-fail:
-    if (out->viewport) {
-        wp_viewport_destroy(out->viewport);
-        out->viewport = NULL;
-    }
-    if (out->surface) {
-        wl_surface_destroy(out->surface);
-        out->surface = NULL;
-    }
-}
-
-static void add_output(struct wl_registry* source, uint32_t name, uint32_t version) {
-    (void) version;
-
-    struct output* out = NULL;
-
-    for (int i = 0; i < OUTPUT_MAX; i++) {
-        if (!outputs[i].output) {
-            out = &outputs[i];
-            break;
-        }
-    }
-
-    if (!out) {
-        warnx("ignoring output above the limit of %d", OUTPUT_MAX);
-        return;
-    }
-
-    out->output = wl_registry_bind(source, name, &wl_output_interface, 1);
-    if (!out->output) {
-        warnx("wl_registry_bind wl_output");
-        *out = (struct output) {0};
-        return;
-    }
-
-    out->name = name;
-
-    wl_output_add_listener(out->output, &output_listener, out);
-    if (session_lock) {
-        map_output(out);
-    }
-}
-
-static void add_seat(struct wl_registry* source, uint32_t name, uint32_t version) {
-    struct seat* seat = NULL;
-
-    for (int i = 0; i < SEAT_MAX; i++) {
-        if (!seats[i].seat) {
-            seat = &seats[i];
-            break;
-        }
-    }
-
-    if (!seat) {
-        warnx("ignoring seat above the limit of %d", SEAT_MAX);
-        return;
-    }
-
-    uint32_t bound = version < 4 ? version : 4;
-
-    seat->seat = wl_registry_bind(source, name, &wl_seat_interface, bound);
-    if (!seat->seat) {
-        warnx("wl_registry_bind wl_seat");
-        *seat = (struct seat) {0};
-        return;
-    }
-
-    seat->name = name;
-    seat->version = bound;
-    wl_seat_add_listener(seat->seat, &seat_listener, seat);
-}
-
-static void handle_shm_format(void* data, struct wl_shm* wl_shm, uint32_t format) {
-    (void) data;
-    (void) wl_shm;
-
-    if (format == WL_SHM_FORMAT_ARGB8888) {
-        shm_argb = true;
-    }
-}
-
-static void handle_registry(void* data, struct wl_registry* source, uint32_t name, const char* interface, uint32_t version) {
-    (void) data;
-
-    if (version < 1) {
-        return;
-    }
-
-    if (strcmp(interface, wl_compositor_interface.name) == 0) {
-        if (!compositor) {
-            compositor = wl_registry_bind(source, name, &wl_compositor_interface, 1);
-        }
-    } else if (strcmp(interface, ext_session_lock_manager_v1_interface.name) == 0) {
-        if (!lock_manager) {
-            lock_manager = wl_registry_bind(source, name, &ext_session_lock_manager_v1_interface, 1);
-        }
-    } else if (strcmp(interface, wp_viewporter_interface.name) == 0) {
-        if (!viewporter) {
-            viewporter = wl_registry_bind(source, name, &wp_viewporter_interface, 1);
-        }
-    } else if (strcmp(interface, wp_single_pixel_buffer_manager_v1_interface.name) == 0) {
-        if (!single_pixel) {
-            single_pixel = wl_registry_bind(source, name, &wp_single_pixel_buffer_manager_v1_interface, 1);
-        }
-    } else if (config.clock && strcmp(interface, wl_shm_interface.name) == 0) {
-        if (!shm) {
-            shm = wl_registry_bind(source, name, &wl_shm_interface, 1);
-            if (shm) {
-                wl_shm_add_listener(shm, &shm_listener, NULL);
-            }
-        }
-    } else if (config.clock && strcmp(interface, wl_subcompositor_interface.name) == 0) {
-        if (!subcompositor) {
-            subcompositor = wl_registry_bind(source, name, &wl_subcompositor_interface, 1);
-        }
-    } else if (strcmp(interface, wl_output_interface.name) == 0) {
-        add_output(source, name, version);
-    } else if (strcmp(interface, wl_seat_interface.name) == 0) {
-        add_seat(source, name, version);
-    }
-}
-
-static void handle_registry_remove(void* data, struct wl_registry* source, uint32_t name) {
-    (void) data;
-    (void) source;
-
-    for (int i = 0; i < OUTPUT_MAX; i++) {
-        if (outputs[i].output && outputs[i].name == name) {
-            destroy_output(&outputs[i]);
-            return;
-        }
-    }
-
-    for (int i = 0; i < SEAT_MAX; i++) {
-        if (seats[i].seat && seats[i].name == name) {
-            destroy_seat(&seats[i]);
-            return;
-        }
-    }
-}
-
-static int flush_display(void) {
-    for (;;) {
-        if (wl_display_flush(display) >= 0) {
-            return 0;
-        }
-        if (errno != EAGAIN) {
-            return -1;
-        }
-
-        struct pollfd pfd = { .fd = wl_display_get_fd(display), .events = POLLOUT };
-
-        if (poll(&pfd, 1, -1) < 0) {
-            if (errno == EINTR) {
-                continue;
-            }
-
-            return -1;
-        }
-    }
+    slot->scale = scale;
+    slot->width = width;
+    slot->height = height;
+    slot->size = size;
+    slot->pixels = pixels;
+    slot->pool = pool;
+    slot->users = 0;
+    return slot;
 }
 
 static void take_input(void) {
     if (submit) {
         submit = false;
-        repeat_seat = NULL;
+        repeat_seat = nullptr;
         repeat_down = false;
 
         if (repeat_fd >= 0) {
@@ -1162,7 +1263,7 @@ static void take_input(void) {
     if (want_unlock && session_lock && session_locked) {
         ext_session_lock_v1_unlock_and_destroy(session_lock);
 
-        session_lock = NULL;
+        session_lock = nullptr;
         session_locked = false;
         want_unlock = false;
 
@@ -1175,75 +1276,9 @@ static void take_input(void) {
     }
 }
 
-static void cleanup(void) {
-    wipe_password();
-
-    for (int i = 0; i < OUTPUT_MAX; i++) {
-        if (outputs[i].output) {
-            destroy_output(&outputs[i]);
-        }
-    }
-
-    for (int i = 0; i < SEAT_MAX; i++) {
-        if (seats[i].seat) {
-            destroy_seat(&seats[i]);
-        }
-    }
-
-    if (session_lock && !session_locked) {
-        ext_session_lock_v1_destroy(session_lock);
-        session_lock = NULL;
-    }
-    if (lock_manager) {
-        ext_session_lock_manager_v1_destroy(lock_manager);
-        lock_manager = NULL;
-    }
-    if (viewporter) {
-        wp_viewporter_destroy(viewporter);
-        viewporter = NULL;
-    }
-    if (single_pixel) {
-        wp_single_pixel_buffer_manager_v1_destroy(single_pixel);
-        single_pixel = NULL;
-    }
-    if (subcompositor) {
-        wl_subcompositor_destroy(subcompositor);
-        subcompositor = NULL;
-    }
-    if (shm) {
-        wl_shm_destroy(shm);
-        shm = NULL;
-    }
-    if (compositor) {
-        wl_compositor_destroy(compositor);
-        compositor = NULL;
-    }
-    if (registry) {
-        wl_registry_destroy(registry);
-        registry = NULL;
-    }
-    if (display) {
-        wl_display_disconnect(display);
-        display = NULL;
-    }
-    if (repeat_fd >= 0) {
-        close(repeat_fd);
-        repeat_fd = -1;
-    }
-    if (fail_fd >= 0) {
-        close(fail_fd);
-        fail_fd = -1;
-    }
-    if (clock_fd >= 0) {
-        close(clock_fd);
-        clock_fd = -1;
-    }
-}
-
 static void usage(int ret) {
     fprintf(ret == EXIT_SUCCESS ? stdout : stderr,
-            "Usage: kisslock [OPTIONS]\n"
-            "\n"
+            "Usage: kisslock [OPTIONS]\n\n"
             "Options:\n"
             "  -c, --config CONFIG  Use the specified configuration file\n"
             "  -h, --help           Display this help and exit\n"
@@ -1257,18 +1292,23 @@ static void version(void) {
     exit(EXIT_SUCCESS);
 }
 
+static void wipe_password(void) {
+    password_len = 0;
+    explicit_bzero(password, sizeof(password));
+}
+
 int main(int argc, char* argv[]) {
     static const struct option long_options[] = {
-        { "config",  required_argument, NULL, 'c' },
-        { "help",    no_argument,       NULL, 'h' },
-        { "version", no_argument,       NULL, 'v' },
-        { NULL,      0,                 NULL,  0  }
+        { "config",  required_argument, nullptr, 'c' },
+        { "help",    no_argument,       nullptr, 'h' },
+        { "version", no_argument,       nullptr, 'v' },
+        { nullptr,      0,              nullptr,  0  }
     };
 
-    const char* config_path = NULL;
+    const char* config_path = nullptr;
 
     int c;
-    while ((c = getopt_long(argc, argv, "c:hv", long_options, NULL)) != -1) {
+    while ((c = getopt_long(argc, argv, "c:hv", long_options, nullptr)) != -1) {
         switch (c) {
             case 'c':
                 config_path = optarg;
@@ -1333,7 +1373,7 @@ int main(int argc, char* argv[]) {
         }
     }
 
-    display = wl_display_connect(NULL);
+    display = wl_display_connect(nullptr);
     if (!display) {
         warn("wl_display_connect");
         exit_status = EXIT_FAILURE;
@@ -1346,7 +1386,7 @@ int main(int argc, char* argv[]) {
         exit_status = EXIT_FAILURE;
         goto end;
     }
-    wl_registry_add_listener(registry, &registry_listener, NULL);
+    wl_registry_add_listener(registry, &registry_listener, nullptr);
 
     if (wl_display_roundtrip(display) < 0) {
         warn("wl_display_roundtrip");
@@ -1381,7 +1421,7 @@ int main(int argc, char* argv[]) {
         exit_status = EXIT_FAILURE;
         goto end;
     }
-    ext_session_lock_v1_add_listener(session_lock, &lock_listener, NULL);
+    ext_session_lock_v1_add_listener(session_lock, &lock_listener, nullptr);
 
     for (int i = 0; i < OUTPUT_MAX; i++) {
         if (outputs[i].output) {

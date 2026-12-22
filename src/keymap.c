@@ -45,9 +45,9 @@ static const xkb_mod_mask_t locked_bit[LEVEL_BLOCK] = { 0, 0, 1, 1, 0, 0 };
 
 static struct key_table live;
 
+static void build_table(struct key_table* table, struct xkb_state* state);
 static int choose_level(const struct key_table* table, uint32_t depressed, uint32_t latched, uint32_t locked);
 static uint8_t classify_sym(xkb_keysym_t sym);
-static void build_table(struct key_table* table, struct xkb_state* state);
 static bool create_table(struct key_table* table, xkb_keycode_t min, xkb_keycode_t max, xkb_layout_index_t groups);
 static void destroy_table(struct key_table* table);
 static void store_utf8(struct key_table* table, xkb_layout_index_t group, int level, size_t key, struct xkb_state* state, xkb_keycode_t code);
@@ -254,9 +254,9 @@ int keys_load(const char* text, size_t size) {
         return -1;
     }
 
-    struct xkb_context* ctx = NULL;
-    struct xkb_keymap* map = NULL;
-    struct xkb_state* state = NULL;
+    struct xkb_context* ctx = nullptr;
+    struct xkb_keymap* map = nullptr;
+    struct xkb_state* state = nullptr;
 
     struct key_table next = {};
 

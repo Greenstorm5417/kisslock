@@ -20,20 +20,8 @@ struct pam_data {
     const char* username;
 };
 
-static void free_responses(struct pam_response* reply, int count) {
-    if (!reply) {
-        return;
-    }
-
-    for (int i = 0; i < count; i++) {
-        if (reply[i].resp) {
-            explicit_bzero(reply[i].resp, strlen(reply[i].resp));
-            free(reply[i].resp);
-        }
-    }
-
-    free(reply);
-}
+static int converse(int count, const struct pam_message** messages, struct pam_response** responses, void* data);
+static void free_responses(struct pam_response* reply, int count);
 
 static int converse(int count, const struct pam_message** messages, struct pam_response** responses, void* data) {
     const struct pam_data* ctx = data;
@@ -42,7 +30,7 @@ static int converse(int count, const struct pam_message** messages, struct pam_r
         return PAM_CONV_ERR;
     }
 
-    *responses = NULL;
+    *responses = nullptr;
 
     struct pam_response* reply = calloc((size_t) count, sizeof(*reply));
     if (!reply) {
@@ -83,13 +71,28 @@ static int converse(int count, const struct pam_message** messages, struct pam_r
     return PAM_SUCCESS;
 }
 
+static void free_responses(struct pam_response* reply, int count) {
+    if (!reply) {
+        return;
+    }
+
+    for (int i = 0; i < count; i++) {
+        if (reply[i].resp) {
+            explicit_bzero(reply[i].resp, strlen(reply[i].resp));
+            free(reply[i].resp);
+        }
+    }
+
+    free(reply);
+}
+
 int authenticate(const char* password) {
     if (!password) {
         return -1;
     }
 
     struct passwd pw;
-    struct passwd* result = NULL;
+    struct passwd* result = nullptr;
     char pwbuf[PASSWD_BUFFER_SIZE];
 
     int ret = getpwuid_r(getuid(), &pw, pwbuf, sizeof(pwbuf), &result);
@@ -119,7 +122,7 @@ int authenticate(const char* password) {
         .appdata_ptr = &data,
     };
 
-    pam_handle_t* pam = NULL;
+    pam_handle_t* pam = nullptr;
 
     ret = -1;
 

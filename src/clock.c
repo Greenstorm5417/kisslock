@@ -29,6 +29,46 @@ static const uint8_t letter_a[CLOCK_HEIGHT] = { 0x0e, 0x11, 0x11, 0x1f, 0x11, 0x
 static const uint8_t letter_m[CLOCK_HEIGHT] = { 0x11, 0x1b, 0x15, 0x11, 0x11, 0x11, 0x11 };
 static const uint8_t letter_p[CLOCK_HEIGHT] = { 0x1e, 0x11, 0x11, 0x1e, 0x10, 0x10, 0x10 };
 
+static void draw_bits(uint32_t* pixels, int stride, int x, int scale, const uint8_t bits[CLOCK_HEIGHT]);
+static void fill_block(uint32_t* pixels, int stride, int x, int y, int scale);
+static const uint8_t* find_letter(char c);
+static int measure_text(const char* text);
+
+static void draw_bits(uint32_t* pixels, int stride, int x, int scale, const uint8_t bits[CLOCK_HEIGHT]) {
+    for (int row = 0; row < CLOCK_HEIGHT; row++) {
+        for (int col = 0; col < GLYPH_WIDTH; col++) {
+            if ((bits[row] & (1u << (4 - col))) == 0) {
+                continue;
+            }
+
+            fill_block(pixels, stride, x + col * scale, row * scale, scale);
+        }
+    }
+}
+
+static void fill_block(uint32_t* pixels, int stride, int x, int y, int scale) {
+    for (int row = 0; row < scale; row++) {
+        uint32_t* dest = pixels + (y + row) * stride + x;
+
+        for (int col = 0; col < scale; col++) {
+            dest[col] = 0xffffffffu;
+        }
+    }
+}
+
+static const uint8_t* find_letter(char c) {
+    if (c == 'A') {
+        return letter_a;
+    }
+    if (c == 'M') {
+        return letter_m;
+    }
+    if (c == 'P') {
+        return letter_p;
+    }
+    return nullptr;
+}
+
 static int measure_text(const char* text) {
     int pen = 0;
 
@@ -46,48 +86,13 @@ static int measure_text(const char* text) {
     return pen;
 }
 
-static void fill_block(uint32_t* pixels, int stride, int x, int y, int scale) {
-    for (int row = 0; row < scale; row++) {
-        uint32_t* dest = pixels + (y + row) * stride + x;
-
-        for (int col = 0; col < scale; col++) {
-            dest[col] = 0xffffffffu;
-        }
-    }
-}
-
-static void draw_bits(uint32_t* pixels, int stride, int x, int scale, const uint8_t bits[CLOCK_HEIGHT]) {
-    for (int row = 0; row < CLOCK_HEIGHT; row++) {
-        for (int col = 0; col < GLYPH_WIDTH; col++) {
-            if ((bits[row] & (1u << (4 - col))) == 0) {
-                continue;
-            }
-
-            fill_block(pixels, stride, x + col * scale, row * scale, scale);
-        }
-    }
-}
-
-static const uint8_t* find_letter(char ch) {
-    if (ch == 'A') {
-        return letter_a;
-    }
-    if (ch == 'M') {
-        return letter_m;
-    }
-    if (ch == 'P') {
-        return letter_p;
-    }
-    return NULL;
-}
-
 int clock_cols(bool twelve) {
     return measure_text(twelve ? "00:00 AM" : "00:00");
 }
 
 int clock_delay_ms(void) {
-    struct timespec now = {0};
-    struct tm tm = {0};
+    struct timespec now = {};
+    struct tm tm = {};
 
     if (clock_gettime(CLOCK_REALTIME, &now) < 0 || !localtime_r(&now.tv_sec, &tm)) {
         return 60000;
@@ -103,35 +108,37 @@ int clock_delay_ms(void) {
 void clock_draw(uint32_t* pixels, int stride, int scale, const char text[CLOCK_TEXT]) {
     int pen = 0;
 
-    if (scale < 1) {
+    if (!pixels || !text || stride < 1 || scale < 1) {
         return;
     }
 
     memset(pixels, 0, (size_t) stride * (size_t) (CLOCK_HEIGHT * scale) * sizeof(uint32_t));
 
     for (int i = 0; text[i] != '\0'; i++) {
-        char ch = text[i];
-
-        if (ch == ' ') {
+        char c = text[i];
+        if (c == ' ') {
             pen += SPACE_WIDTH * scale;
             continue;
         }
+
         if (i > 0 && text[i - 1] != ' ') {
             pen += GLYPH_GAP * scale;
         }
-        if (ch == ':') {
+
+        if (c == ':') {
             fill_block(pixels, stride, pen, 2 * scale, scale);
             fill_block(pixels, stride, pen, 4 * scale, scale);
             pen += COLON_WIDTH * scale;
             continue;
         }
-        if (ch >= '0' && ch <= '9') {
-            draw_bits(pixels, stride, pen, scale, digits[ch - '0']);
+
+        if (c >= '0' && c <= '9') {
+            draw_bits(pixels, stride, pen, scale, digits[c - '0']);
             pen += GLYPH_WIDTH * scale;
             continue;
         }
 
-        const uint8_t* bits = find_letter(ch);
+        const uint8_t* bits = find_letter(c);
         if (!bits) {
             pen += GLYPH_WIDTH * scale;
             continue;
