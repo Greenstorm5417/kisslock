@@ -1,5 +1,9 @@
 # kisslock
 
+[![GitHub stars](https://img.shields.io/github/stars/Greenstorm5417/kisslock?style=flat&logo=github)](https://github.com/Greenstorm5417/kisslock/stargazers)
+[![Latest release](https://img.shields.io/github/v/release/Greenstorm5417/kisslock)](https://github.com/Greenstorm5417/kisslock/releases/latest)
+[![Open issues](https://img.shields.io/github/issues/Greenstorm5417/kisslock)](https://github.com/Greenstorm5417/kisslock/issues)
+
 A screen locker for Wayland, styled after Suckless' [slock](https://tools.suckless.org/slock/). It asks the compositor to lock with `ext-session-lock-v1`, then fills the display with a solid color.
 
 The screen is black when idle, `#005577` while a password is being typed, and `#CC3333` for a second after a failed attempt. Enter submits the password. Backspace deletes one character. Escape, Ctrl-u, and Ctrl-Backspace clear it. Enter on an empty password is ignored.
